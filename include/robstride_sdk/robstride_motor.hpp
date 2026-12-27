@@ -110,6 +110,9 @@ public:
 
   can_frame EncodeParamWriteFloat(uint16_t index, float value) const
   {
+    if (!std::isfinite(value)) {
+      throw std::invalid_argument("CAN parameter value must be finite");
+    }
     can_frame frame = EncodeParamHeader(COMM_PARAM_WRITE, index);
     std::memcpy(&frame.data[4], &value, sizeof(value));
     return frame;

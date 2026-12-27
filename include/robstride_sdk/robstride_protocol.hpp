@@ -215,6 +215,9 @@ enum class RunState : uint8_t
 // Quantize a float in [x_min, x_max] to an unsigned integer.
 inline uint16_t FloatToUint16(float x, float x_min, float x_max)
 {
+  if (!std::isfinite(x)) {
+    throw std::invalid_argument("CAN command value must be finite");
+  }
   if (x < x_min) {x = x_min;}
   if (x > x_max) {x = x_max;}
   const float span = x_max - x_min;
