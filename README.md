@@ -75,7 +75,7 @@ Position feedback loops within ±4π rather than reporting a continuous angle. A
 
 `UnwrapPosition()` reconstructs a continuous value by watching for an implausibly large frame-to-frame delta and folding it into an accumulated offset. Two things reset that offset to a fresh baseline:
 
-- **A gap of more than 1 s since the last frame from that motor.** A power cycle or downed bus may have reset the motor's own position framing with nothing linking it to the pre-gap value, so carrying the old offset across would produce exactly the phantom jump this exists to prevent. Automatic.
+- **A gap of more than 1 s since the last complete Type-2 position sample from that motor.** A power cycle or downed bus may have reset the motor's own position framing with nothing linking it to the pre-gap value, so carrying the old offset across would produce exactly the phantom jump this exists to prevent. Automatic.
 - **`ResetPositionTracking()`**, called after a set-zero command, since recalibrating the mechanical zero relabels the raw position the same way a physical wrap would.
 
 Joints that stay within roughly ±π of zero never reach the boundary. This matters for continuously-rotating joints.

@@ -134,17 +134,14 @@ public:
   void HandleFrame(uint8_t comm_type, uint16_t data_area_2, const uint8_t * data, uint8_t dlc)
   {
     const uint64_t now_ns = NowNs();
-    const uint64_t prev_update_ns = state_.last_update_ns.load(std::memory_order_relaxed);
-    state_.last_update_ns.store(now_ns, std::memory_order_relaxed);
-
-    // A long gap (power cycle, bus down) invalidates the unwrap offset:
-    // start a fresh baseline instead of carrying it across.
-    constexpr uint64_t kStaleGapNs = 1'000'000'000ull;
-    if (prev_update_ns != 0 && now_ns - prev_update_ns > kStaleGapNs) {
-      ResetPositionTracking();
-    }
-
-    if (comm_type == COMM_MOTOR_FEEDBACK && dlc >= 8) {
+    if (!data) {return;}
+    if (comm_type == COMM_MOTOR_FEEDBACK && dlc == CAN_MAX_DLEN) {
+      // Only a complete position sample keeps the unwrap baseline alive.
+      constexpr uint64_t kStaleGapNs = 1'000'000'000ull;
+      if (last_position_ns_ != 0 && now_ns - last_position_ns_ > kStaleGapNs) {
+        ResetPositionTracking();
+      }
+      last_position_ns_ = now_ns;
       const uint16_t pos_u = (static_cast<uint16_t>(data[0]) << 8) | data[1];
       const uint16_t vel_u = (static_cast<uint16_t>(data[2]) << 8) | data[3];
       const uint16_t torque_u = (static_cast<uint16_t>(data[4]) << 8) | data[5];
@@ -165,7 +162,7 @@ public:
       state_.fault_present.store(fault6 != 0, std::memory_order_relaxed);
       const uint8_t mode = static_cast<uint8_t>((data_area_2 >> 14) & 0x03);
       state_.run_state.store(mode, std::memory_order_relaxed);
-    } else if (comm_type == COMM_FAULT_FEEDBACK && dlc >= 4) {
+    } else if (comm_type == COMM_FAULT_FEEDBACK && (dlc == 4 || dlc == CAN_MAX_DLEN)) {
       // Little-endian, so the bits line up with FaultBit.
       const uint32_t fault = static_cast<uint32_t>(data[0]) |
         (static_cast<uint32_t>(data[1]) << 8) |
@@ -178,7 +175,10 @@ public:
           std::memory_order_relaxed);
       }
       state_.fault_present.store(fault != 0, std::memory_order_relaxed);
+    } else {
+      return;
     }
+    state_.last_update_ns.store(now_ns, std::memory_order_release);
   }
 
 private:
@@ -239,6 +239,7 @@ private:
   ActuatorType type_;
   ActuatorLimits limits_;
   MotorState state_;
+  uint64_t last_position_ns_{0};  // Only accessed by the CAN read thread.
   std::atomic<bool> position_initialized_{false};
   std::atomic<float> last_raw_position_{0.0f};
   std::atomic<float> position_offset_{0.0f};
