@@ -39,6 +39,10 @@ CanBus::~CanBus()
 
 bool CanBus::Open()
 {
+  // Open is idempotent. Keep the original bound socket and epoll registration.
+  if (fd_ >= 0) {
+    return true;
+  }
   fd_ = socket(PF_CAN, SOCK_RAW, CAN_RAW);
   if (fd_ < 0) {
     return false;
