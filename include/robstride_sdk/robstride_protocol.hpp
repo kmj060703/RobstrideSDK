@@ -73,7 +73,7 @@ inline const std::map<ActuatorType, ActuatorLimits> & GetActuatorLimitsTable()
     {ActuatorType::RS02, {4.0 * M_PI, 44.0, 17.0, 500.0, 5.0, 23.0}},
     {ActuatorType::RS03, {4.0 * M_PI, 20.0, 60.0, 5000.0, 100.0, 43.0}},
     {ActuatorType::RS04, {4.0 * M_PI, 15.0, 120.0, 5000.0, 100.0, 90.0}},
-    {ActuatorType::RS05, {4.0 * M_PI, 33.0, 17.0, 500.0, 5.0, 23.0}},
+    {ActuatorType::RS05, {4.0 * M_PI, 50.0, 5.5, 500.0, 5.0, 11.0}},
     {ActuatorType::RS06, {4.0 * M_PI, 50.0, 36.0, 5000.0, 100.0, 57.0}},
   };
   return table;
