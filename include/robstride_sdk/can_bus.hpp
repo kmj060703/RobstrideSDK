@@ -34,6 +34,8 @@ public:
   // Associates a motor with its CAN id. Must be called before Start().
   void RegisterMotor(RobstrideMotor * motor);
 
+  // Discards queued frames before starting the reader. Wait for a nonzero
+  // update timestamp before using telemetry. Throws on a failed startup drain.
   void Start();
   void Stop();
 
