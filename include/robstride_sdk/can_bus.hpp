@@ -27,7 +27,7 @@ public:
   CanBus(const CanBus &) = delete;
   CanBus & operator=(const CanBus &) = delete;
 
-  // Opens and configures the socket. Must be called before Start().
+  // Opens and configures the socket once. Repeated calls keep it open. Call before Start().
   bool Open();
   void Close();
 
