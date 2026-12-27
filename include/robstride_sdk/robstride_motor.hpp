@@ -23,7 +23,7 @@ inline uint64_t NowNs()
       std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-// Lock-free snapshot of a motor's decoded state.
+// Legacy per-field access. Use TryReadSnapshot() for a coherent group.
 // Written by the CAN read thread, read by the control loop.
 struct MotorState
 {
@@ -39,6 +39,16 @@ struct MotorState
   std::atomic<uint64_t> last_update_ns{0};
 };
 
+struct MotorSnapshot
+{
+  float position{}, velocity{}, torque{}, temperature{};
+  uint8_t run_state{static_cast<uint8_t>(RunState::RESET)};
+  bool fault_present{};
+  uint32_t fault_bits{}, warning_bits{};
+  uint8_t status_flags{};
+  uint64_t last_update_ns{};
+};
+
 class RobstrideMotor
 {
 public:
@@ -52,6 +62,31 @@ public:
   const ActuatorLimits & limits() const {return limits_;}
   MotorState & state() {return state_;}
   const MotorState & state() const {return state_;}
+
+  // A single bounded attempt. Leave out untouched if a publication overlapped
+  // the copy. The caller decides whether to retry or keep the previous sample.
+  bool TryReadSnapshot(MotorSnapshot & out) const
+  {
+    const uint64_t before = generation_.load(std::memory_order_acquire);
+    if (before & 1u) {return false;}
+    MotorSnapshot sample{
+      state_.position.load(std::memory_order_relaxed),
+      state_.velocity.load(std::memory_order_relaxed),
+      state_.torque.load(std::memory_order_relaxed),
+      state_.temperature.load(std::memory_order_relaxed),
+      state_.run_state.load(std::memory_order_relaxed),
+      state_.fault_present.load(std::memory_order_relaxed),
+      state_.fault_bits.load(std::memory_order_relaxed),
+      state_.warning_bits.load(std::memory_order_relaxed),
+      state_.status_flags.load(std::memory_order_relaxed),
+      state_.last_update_ns.load(std::memory_order_relaxed)};
+    // If any field came from a later write, its release fence makes the
+    // corresponding odd generation visible to the final check.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (generation_.load(std::memory_order_relaxed) != before) {return false;}
+    out = sample;
+    return true;
+  }
 
   // Call after a set-zero command: the new mechanical zero would otherwise
   // look like a wraparound to UnwrapPosition().
@@ -129,9 +164,20 @@ public:
     return frame;
   }
 
-  // Decode a received frame and update the state snapshot.
-  // Called only from the CAN read thread.
+  // Single writer: only the CAN read thread publishes decoded state.
   void HandleFrame(uint8_t comm_type, uint16_t data_area_2, const uint8_t * data, uint8_t dlc)
+  {
+    const uint64_t current = generation_.load(std::memory_order_relaxed);
+    generation_.store(current + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    DecodeFrame(comm_type, data_area_2, data, dlc);
+    generation_.store(current + 2, std::memory_order_release);
+  }
+
+private:
+  std::atomic<uint64_t> generation_{0};  // Odd while updating, even when published.
+
+  void DecodeFrame(uint8_t comm_type, uint16_t data_area_2, const uint8_t * data, uint8_t dlc)
   {
     const uint64_t now_ns = NowNs();
     const uint64_t prev_update_ns = state_.last_update_ns.load(std::memory_order_relaxed);
@@ -181,7 +227,6 @@ public:
     }
   }
 
-private:
   can_frame EncodeSimple(uint8_t comm_type, uint8_t byte0) const
   {
     can_frame frame{};
