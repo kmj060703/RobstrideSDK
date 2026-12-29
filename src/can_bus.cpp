@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <cerrno>
 #include <cstring>
+#include <system_error>
 
 namespace robstride_sdk
 {
@@ -111,7 +112,24 @@ void CanBus::Start()
   if (running_.exchange(true)) {
     return;
   }
-  read_thread_ = std::thread(&CanBus::ReadThreadMain, this);
+  try {
+    // Stop() leaves the socket open. Flush the backlog synchronously so that
+    // replies to commands sent after Start() returns cannot be discarded.
+    can_frame stale{};
+    for (;;) {
+      if (recv(fd_, &stale, sizeof(stale), MSG_DONTWAIT) >= 0) {continue;}
+      if (errno == EINTR) {continue;}
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {break;}
+      throw std::system_error(errno, std::generic_category(), "CAN startup drain");
+    }
+    for (const auto & entry : motors_) {
+      entry.second->state().last_update_ns.store(0, std::memory_order_release);
+    }
+    read_thread_ = std::thread(&CanBus::ReadThreadMain, this);
+  } catch (...) {
+    running_.store(false);
+    throw;
+  }
 }
 
 void CanBus::Stop()
