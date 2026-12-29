@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <system_error>
 
@@ -24,6 +25,8 @@ namespace robstride_sdk
 namespace
 {
 constexpr int kMaxBatch = 64;
+constexpr int kMaxDrainAttempts = 4096;
+constexpr auto kDrainTimeout = std::chrono::milliseconds(10);
 constexpr int kSocketBufferBytes = 1 << 20;  // 1 MiB send/recv buffers
 }  // namespace
 
@@ -34,7 +37,6 @@ CanBus::CanBus(std::string ifname)
 
 CanBus::~CanBus()
 {
-  Stop();
   Close();
 }
 
@@ -96,6 +98,9 @@ bool CanBus::Open()
 
 void CanBus::Close()
 {
+  running_.store(false);
+  std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+  StopLocked();
   if (epoll_fd_ >= 0) {
     close(epoll_fd_);
     epoll_fd_ = -1;
@@ -111,23 +116,48 @@ void CanBus::RegisterMotor(RobstrideMotor * motor)
   motors_[motor->motor_id()] = motor;
 }
 
+void CanBus::DrainBeforeStart()
+{
+  // A busy bus need never become empty. Never release stale data to the
+  // worker just because we exhausted a budget. EINTR costs an attempt too.
+  using Clock = std::chrono::steady_clock;
+  const auto deadline = Clock::now() + kDrainTimeout;
+  can_frame stale{};
+  for (int attempt = 0; attempt < kMaxDrainAttempts; ++attempt) {
+    if (!running_.load()) {
+      throw std::system_error(ECANCELED, std::generic_category(), "CAN startup drain");
+    }
+    if (Clock::now() >= deadline) {break;}
+    if (recv(fd_, &stale, sizeof(stale), MSG_DONTWAIT) >= 0) {continue;}
+    const int error = errno;
+    if (error == EINTR) {continue;}
+    if (error == EAGAIN || error == EWOULDBLOCK) {
+      if (Clock::now() < deadline) {return;}
+      break;
+    }
+    throw std::system_error(error, std::generic_category(), "CAN startup drain");
+  }
+  throw std::system_error(ETIMEDOUT, std::generic_category(), "CAN startup drain");
+}
+
 void CanBus::Start()
 {
-  if (running_.exchange(true)) {
+  std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+  // A stop request can clear running_ before the old worker is joined.
+  if (read_thread_.joinable()) {
+    if (!running_.load()) {
+      throw std::system_error(ECANCELED, std::generic_category(), "CAN reader stopping");
+    }
     return;
   }
+  running_.store(true);
   try {
-    // Stop() leaves the socket open. Flush the backlog synchronously so that
-    // replies to commands sent after Start() returns cannot be discarded.
-    can_frame stale{};
-    for (;;) {
-      if (recv(fd_, &stale, sizeof(stale), MSG_DONTWAIT) >= 0) {continue;}
-      if (errno == EINTR) {continue;}
-      if (errno == EAGAIN || errno == EWOULDBLOCK) {break;}
-      throw std::system_error(errno, std::generic_category(), "CAN startup drain");
-    }
     for (const auto & entry : motors_) {
       entry.second->state().last_update_ns.store(0, std::memory_order_release);
+    }
+    DrainBeforeStart();
+    if (!running_.load()) {
+      throw std::system_error(ECANCELED, std::generic_category(), "CAN startup");
     }
     read_thread_ = std::thread(&CanBus::ReadThreadMain, this);
   } catch (...) {
@@ -138,9 +168,17 @@ void CanBus::Start()
 
 void CanBus::Stop()
 {
-  if (!running_.exchange(false)) {
-    return;
-  }
+  // Signal an in-progress drain before waiting for Start's lock.
+  running_.store(false);
+  std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+  StopLocked();
+}
+
+void CanBus::StopLocked()
+{
+  // Start may have acquired the lock after our first store. Always stop
+  // and join the actual worker before allowing a restart or close.
+  running_.store(false);
   if (read_thread_.joinable()) {
     read_thread_.join();
   }
@@ -230,7 +268,7 @@ void CanBus::ReadThreadMain()
     if (n_events <= 0) {
       continue;
     }
-    while (true) {
+    while (running_.load(std::memory_order_relaxed)) {
       const int n = recvmmsg(fd_, msgs.data(), kMaxBatch, MSG_DONTWAIT, nullptr);
       if (n <= 0) {
         break;

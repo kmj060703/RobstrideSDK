@@ -31,16 +31,25 @@ int main()
       frame.data[7] = temp;
       return send(pair[1], &frame, sizeof(frame), 0) == sizeof(frame);
     };
-  auto wait_for_reply = [&] {
-      for (int i = 0; i < 250 && motor.state().last_update_ns == 0; ++i) {
+  auto wait_for_reply = [&](uint64_t previous = 0) {
+      for (int i = 0; i < 250 && motor.state().last_update_ns == previous; ++i) {
         std::this_thread::sleep_for(1ms);
       }
-      return motor.state().last_update_ns != 0;
+      return motor.state().last_update_ns != previous;
     };
 
+  // Accumulate a nonzero wrap offset before stopping. The freshness reset
+  // must not erase the separate clock used to expire that offset.
+  frame.data[0] = 0xfe;
   bus.Start();
-  if (!enqueue(100) || !wait_for_reply()) {return EXIT_FAILURE;}
+  if (!enqueue(90) || !wait_for_reply()) {return EXIT_FAILURE;}
+  if (motor.state().position < 12.0f) {return EXIT_FAILURE;}
+  const auto first_stamp = motor.state().last_update_ns.load();
+  frame.data[0] = 0x02;
+  if (!enqueue(100) || !wait_for_reply(first_stamp)) {return EXIT_FAILURE;}
   bus.Stop();
+  if (motor.state().position < 12.5f) {return EXIT_FAILURE;}
+  std::this_thread::sleep_for(1100ms);
   if (motor.state().temperature != 10.0f) {return EXIT_FAILURE;}
   if (!enqueue(200)) {return EXIT_FAILURE;}
   bus.Start();
@@ -49,5 +58,6 @@ int main()
   if (!enqueue(250) || !wait_for_reply()) {return EXIT_FAILURE;}
   bus.Stop();
   close(pair[1]);
+  if (motor.state().position > -12.0f) {return EXIT_FAILURE;}
   if (motor.state().temperature != 25.0f) {return EXIT_FAILURE;}
 }
