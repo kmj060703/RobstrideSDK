@@ -6,6 +6,7 @@
 
 #include <linux/can.h>
 #include <atomic>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -29,17 +30,22 @@ public:
 
   // Opens and configures the socket once. Repeated calls keep it open. Call before Start().
   bool Open();
+  // Cancels startup and joins the reader before releasing descriptors.
   void Close();
 
   // Associates a motor with its CAN id. Must be called before Start().
   void RegisterMotor(RobstrideMotor * motor);
 
   // Discards queued frames before starting the reader. Wait for a nonzero
-  // update timestamp before using telemetry. Throws on a failed startup drain.
+  // update timestamp before using telemetry. Throws std::system_error if the
+  // drain cannot confirm an empty queue in 4096 attempts / 10 ms (ETIMEDOUT),
+  // Stop or Close interrupts startup (ECANCELED), or a socket operation fails.
+  // A failed drain leaves the reader stopped. Retry only after handling the error.
   void Start();
   void Stop();
 
-  // Returns the number of frames queued to the kernel.
+  // Returns the number of frames queued to the kernel. The caller must keep
+  // the socket open throughout SendFrames and SendFrame.
   int SendFrames(const std::vector<can_frame> & frames);
 
   bool SendFrame(const can_frame & frame);
@@ -51,10 +57,13 @@ public:
   const std::string & interface_name() const {return ifname_;}
 
 private:
+  void StopLocked();
+  void DrainBeforeStart();
   void ReadThreadMain();
   void DispatchFrame(const can_frame & frame);
 
   std::string ifname_;
+  std::mutex lifecycle_mutex_;
   int fd_ = -1;
   int epoll_fd_ = -1;
   std::atomic<bool> running_{false};
