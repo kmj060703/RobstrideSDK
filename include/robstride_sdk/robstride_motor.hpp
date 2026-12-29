@@ -110,6 +110,9 @@ public:
 
   can_frame EncodeParamWriteFloat(uint16_t index, float value) const
   {
+    if (!std::isfinite(value)) {
+      throw std::invalid_argument("CAN parameter value must be finite");
+    }
     can_frame frame = EncodeParamHeader(COMM_PARAM_WRITE, index);
     std::memcpy(&frame.data[4], &value, sizeof(value));
     return frame;
@@ -186,7 +189,7 @@ private:
   {
     can_frame frame{};
     frame.can_id =
-      BuildExtendedId(comm_type, static_cast<uint16_t>(master_id_) << 8, motor_id_) |
+      BuildExtendedId(comm_type, master_id_, motor_id_) |
       CAN_EFF_FLAG;
     frame.can_dlc = 8;
     std::memset(frame.data, 0, 8);
@@ -200,7 +203,7 @@ private:
   {
     can_frame frame{};
     frame.can_id =
-      BuildExtendedId(comm_type, static_cast<uint16_t>(master_id_) << 8, motor_id_) |
+      BuildExtendedId(comm_type, master_id_, motor_id_) |
       CAN_EFF_FLAG;
     frame.can_dlc = 8;
     std::memset(frame.data, 0, 8);
