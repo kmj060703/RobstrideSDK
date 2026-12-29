@@ -49,6 +49,7 @@ public:
   }
 
   uint8_t motor_id() const {return motor_id_;}
+  uint8_t master_id() const {return master_id_;}
   const ActuatorLimits & limits() const {return limits_;}
   MotorState & state() {return state_;}
   const MotorState & state() const {return state_;}

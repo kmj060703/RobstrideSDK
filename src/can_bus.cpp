@@ -189,7 +189,8 @@ bool CanBus::SendFrame(const can_frame & frame)
 
 void CanBus::DispatchFrame(const can_frame & frame)
 {
-  if (!(frame.can_id & CAN_EFF_FLAG)) {
+  // An RTR request specifies the requested length but carries no measurement.
+  if (!(frame.can_id & CAN_EFF_FLAG) || (frame.can_id & (CAN_RTR_FLAG | CAN_ERR_FLAG))) {
     return;
   }
   const uint32_t can_id = frame.can_id & CAN_EFF_MASK;
@@ -197,15 +198,18 @@ void CanBus::DispatchFrame(const can_frame & frame)
 
   uint8_t source_motor_id;
   if (parsed.comm_type == COMM_MOTOR_FEEDBACK) {
+    if (frame.can_dlc != CAN_MAX_DLEN) {return;}
     source_motor_id = static_cast<uint8_t>(parsed.data_area_2 & 0xFF);
   } else if (parsed.comm_type == COMM_FAULT_FEEDBACK) {
+    // Some devices only send the fault word, without the warning word.
+    if (frame.can_dlc != 4 && frame.can_dlc != CAN_MAX_DLEN) {return;}
     source_motor_id = static_cast<uint8_t>((parsed.data_area_2 >> 8) & 0xFF);
   } else {
     return;
   }
 
   const auto it = motors_.find(source_motor_id);
-  if (it == motors_.end()) {
+  if (it == motors_.end() || parsed.dest_id != it->second->master_id()) {
     return;
   }
   it->second->HandleFrame(parsed.comm_type, parsed.data_area_2, frame.data, frame.can_dlc);
@@ -236,7 +240,9 @@ void CanBus::ReadThreadMain()
         break;
       }
       for (int i = 0; i < n; ++i) {
-        DispatchFrame(frame_buf[i]);
+        if (msgs[i].msg_len == sizeof(can_frame)) {
+          DispatchFrame(frame_buf[i]);
+        }
       }
       if (n < kMaxBatch) {
         break;
